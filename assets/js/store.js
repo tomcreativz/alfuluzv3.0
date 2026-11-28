@@ -185,9 +185,8 @@
     });
   }
   function injectChrome() {
-    var b = el('button', 'position:fixed;right:12px;bottom:88px;z-index:2147483100;width:42px;height:42px;border-radius:50%;border:0;background:#1e3932;color:#fff;font-size:18px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.3)', '👥');
-    b.title = 'Anggota & peran'; b.onclick = function () { membersModal().catch(function (e) { alert(e.message || e); }); };
-    document.body.appendChild(b);
+    /* Dialog anggota & peran dibuka dari Menu > Pengaturan (tidak ada lagi tombol melayang). */
+    window.alfOpenMembers = function () { membersModal().catch(function (e) { alert(e.message || e); }); };
     if (!S.canWrite) {
       var t = el('div', 'position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:2147483100;background:#f59e0b;color:#fff;font:700 11px/1 system-ui,sans-serif;padding:6px 12px;border-radius:999px;pointer-events:none', 'MODE PEMANTAU · hanya lihat');
       document.body.appendChild(t);
