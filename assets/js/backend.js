@@ -201,6 +201,23 @@ const UrlFetchApp = {
     Object.keys(h).forEach(k => { try { x.setRequestHeader(k, h[k]); } catch (e) { /* header terlarang: abaikan */ } });
     try { x.send(opt.payload == null ? null : opt.payload); } catch (e) { throw new Error('Tidak dapat terhubung ke layanan eksternal: ' + e.message); }
     return { getResponseCode() { return x.status; }, getContentText() { return x.responseText; }, getHeaders() { return {}; } };
+  },
+  /* Versi tidak memblokir layar + ada batas waktu. Dipakai oleh AI, kurs, dan harga pasar. */
+  async fetchAsync(url, opt) {
+    opt = opt || {};
+    const ms = opt.timeoutMs || 45000;
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+    const h = Object.assign({}, opt.headers || {});
+    if (opt.contentType) h['Content-Type'] = opt.contentType;
+    try {
+      const r = await fetch(url, { method: String(opt.method || 'get').toUpperCase(), headers: h, body: opt.payload == null ? undefined : opt.payload, signal: ctl ? ctl.signal : undefined, cache: 'no-store' });
+      const text = await r.text();
+      return { getResponseCode() { return r.status; }, getContentText() { return text; }, getHeaders() { return {}; } };
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('Waktu tunggu habis (' + Math.round(ms / 1000) + ' detik).');
+      throw new Error('Tidak dapat terhubung ke layanan eksternal. Periksa koneksi internet Anda.');
+    } finally { if (timer) clearTimeout(timer); }
   }
 };
 /* ======================= akhir peniru; kode backend asli di bawah ======================= */
@@ -234,14 +251,61 @@ function aiFormatter_() {
   return n => sym + ' ' + fmtNum_(n);
 }
 
-function openRouterCall_(apiKey, payload, referer) {
-  return UrlFetchApp.fetch('https://openrouter.ai/api/v1/chat/completions', {
+async function openRouterCall_(apiKey, payload) {
+  // Hanya header wajib (Authorization + Content-Type): header kustom bisa memicu penolakan CORS di browser.
+  return UrlFetchApp.fetchAsync('https://openrouter.ai/api/v1/chat/completions', {
     method: 'post',
     contentType: 'application/json',
-    headers: { Authorization: 'Bearer ' + apiKey, 'HTTP-Referer': referer || 'https://docs.google.com', 'X-Title': 'Alfuluz Pro' },
+    headers: { Authorization: 'Bearer ' + apiKey },
     payload: JSON.stringify(payload),
-    muteHttpExceptions: true
+    timeoutMs: 90000
   });
+}
+
+/** Daftar model untuk chat/prediksi. Bisa diganti lewat config.js: aiModels: ['model-a', 'model-b'] */
+function aiModelList_() {
+  try {
+    const c = window.ALF_CONFIG && window.ALF_CONFIG.aiModels;
+    if (Array.isArray(c) && c.length) return c.map(String);
+  } catch (e) {}
+  return ['openrouter/free', 'google/gemini-2.5-flash', 'openai/gpt-4o-mini'];
+}
+
+function aiHttpError_(code, result, isEn) {
+  const raw = result && result.error && result.error.message ? String(result.error.message) : '';
+  if (code === 401) return isEn ? 'Invalid OpenRouter API key. Check it in the FuluzAI settings.' : 'API key OpenRouter tidak valid. Periksa kembali di pengaturan FuluzAI.';
+  if (code === 402) return isEn ? 'Your OpenRouter credit is not enough for this model. Top up, or use a free model.' : 'Saldo/credit OpenRouter tidak cukup untuk model ini. Isi saldo, atau gunakan model gratis.';
+  if (code === 429) return isEn ? 'The AI service is busy or rate-limited. Please try again in a minute.' : 'Layanan AI sedang sibuk atau dibatasi. Coba lagi sebentar lagi.';
+  if (code >= 500) return isEn ? 'The AI service is having problems. Please try again shortly.' : 'Layanan AI sedang bermasalah. Coba lagi beberapa saat lagi.';
+  return raw || ((isEn ? 'AI request failed (HTTP ' : 'Permintaan AI gagal (HTTP ') + code + ').');
+}
+
+/** Coba beberapa model berurutan sampai ada jawaban. Mengembalikan {success, content} atau {success:false, error}. */
+async function aiChat_(apiKey, body, isEn) {
+  const models = aiModelList_();
+  let firstErr = '', firstCode = -1;
+  for (let i = 0; i < models.length; i++) {
+    let response;
+    try {
+      response = await openRouterCall_(apiKey, Object.assign({}, body, { model: models[i] }));
+    } catch (e) {
+      if (!firstErr) { firstErr = (e && e.message) || String(e); firstCode = 0; }
+      continue;
+    }
+    const code = response.getResponseCode();
+    let result; try { result = JSON.parse(response.getContentText()); } catch (pe) { result = {}; }
+    if (code === 401) return { success: false, error: aiHttpError_(401, result, isEn) };
+    if (code === 200 && !(result && result.error)) {
+      const choice = result.choices && result.choices[0];
+      const content = trimIfTruncated_(choice, choice && choice.message && choice.message.content);
+      if (content) return { success: true, content: content };
+      if (!firstErr) { firstErr = isEn ? 'The AI returned an empty answer. Please try again.' : 'AI memberi jawaban kosong. Coba kirim ulang.'; firstCode = 0; }
+      continue;
+    }
+    const c = code === 200 ? 502 : code;
+    if (!firstErr || (firstCode === 402 && c !== 402)) { firstErr = aiHttpError_(c, result, isEn); firstCode = c; }
+  }
+  return { success: false, error: firstErr || (isEn ? 'AI did not provide a response.' : 'AI tidak memberikan respons.') };
 }
 
 /**
@@ -258,7 +322,7 @@ function trimIfTruncated_(choice, content) {
   return content;
 }
 
-function askFuluzAI(question, lang) {
+async function askFuluzAI(question, lang) {
   const apiKey = getFuluzAiKey();
   if (!apiKey) return { success: false, error: 'API_KEY_MISSING' };
   question = String(question == null ? '' : question).trim();
@@ -326,28 +390,14 @@ Berikut adalah live data keuangan pengguna bulan ini dari database mereka:
 
 Berikan analisis tajam dan personal berdasarkan data riil di atas.`;
 
-  try {
-    const response = openRouterCall_(apiKey, {
-      model: 'openrouter/free',
-      messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: question }],
-      max_tokens: 2000, temperature: 0.7
-    });
-    let result;
-    try { result = JSON.parse(response.getContentText()); } catch (pe) { result = {}; }
-    if (response.getResponseCode() !== 200) {
-      const errMsg = result.error && result.error.message ? result.error.message : (isEn ? 'An error occurred with the OpenRouter API.' : 'Terjadi kesalahan pada API OpenRouter.');
-      return { success: false, error: errMsg };
-    }
-    const choice = result.choices && result.choices[0];
-    const content = trimIfTruncated_(choice, choice && choice.message && choice.message.content);
-    if (content) return { success: true, answer: content };
-    return { success: false, error: isEn ? 'AI did not provide a response.' : 'AI tidak memberikan respons.' };
-  } catch (e) {
-    return { success: false, error: (isEn ? 'Connection to AI failed: ' : 'Koneksi ke AI gagal: ') + e.toString() };
-  }
+  const r = await aiChat_(apiKey, {
+    messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: question }],
+    max_tokens: 1500, temperature: 0.7
+  }, isEn);
+  return r.success ? { success: true, answer: r.content } : { success: false, error: r.error };
 }
 
-function generateFinancialPrediction(lang) {
+async function generateFinancialPrediction(lang) {
   const apiKey = getFuluzAiKey();
   if (!apiKey) return { success: false, error: 'API_KEY_MISSING' };
   const isEn = lang === 'en';
@@ -396,22 +446,11 @@ Berdasarkan kecepatan pengeluaran ini dan data budget, prediksikan:
 2. Kategori mana yang paling rawan over-budget?
 Gunakan bahasa kasual dan berikan satu saran praktis!`;
 
-  try {
-    const response = openRouterCall_(apiKey, {
-      model: 'openrouter/free',
-      messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: isEn ? 'Please give me my financial prediction for this month.' : 'Tolong berikan prediksi finansial saya bulan ini.' }],
-      max_tokens: 900, temperature: 0.5
-    });
-    if (response.getResponseCode() !== 200) return { success: false, error: 'API Error' };
-    let result;
-    try { result = JSON.parse(response.getContentText()); } catch (pe) { result = {}; }
-    const choice = result.choices && result.choices[0];
-    const content = trimIfTruncated_(choice, choice && choice.message && choice.message.content);
-    if (content) return { success: true, prediction: content };
-    return { success: false, error: isEn ? 'AI did not respond.' : 'AI tidak merespons.' };
-  } catch (e) {
-    return { success: false, error: (isEn ? 'Connection failed: ' : 'Koneksi gagal: ') + e.toString() };
-  }
+  const r = await aiChat_(apiKey, {
+    messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: isEn ? 'Please give me my financial prediction for this month.' : 'Tolong berikan prediksi finansial saya bulan ini.' }],
+    max_tokens: 900, temperature: 0.5
+  }, isEn);
+  return r.success ? { success: true, prediction: r.content } : { success: false, error: r.error };
 }
 
 /** Samakan kategori hasil AI dengan kategori Expense milik pengguna (case-insensitive); fallback ke yang terdekat/pertama. */
@@ -427,7 +466,7 @@ function normalizeScanCategory_(cat, list) {
   return other || list[0];
 }
 
-function scanReceipt(base64Image, lang) {
+async function scanReceipt(base64Image, lang) {
   const apiKey = getFuluzAiKey();
   const isEn = lang === 'en';
   if (!apiKey) {
@@ -467,20 +506,19 @@ Kalau struk cuma punya 1 item atau kamu tidak bisa membedakan item individual, k
   const modelsToTry = [
     'google/gemini-2.5-flash',
     'openai/gpt-4o-mini',
-    'meta-llama/llama-3.2-90b-vision-instruct',
-    'google/gemini-2.0-flash-lite-preview-02-05:free'
+    'meta-llama/llama-3.2-90b-vision-instruct'
   ];
   const errors = [];
 
   for (let mi = 0; mi < modelsToTry.length; mi++) {
     const model = modelsToTry[mi];
     try {
-      const response = openRouterCall_(apiKey, {
+      const response = await openRouterCall_(apiKey, {
         model: model,
         messages: [{ role: 'user', content: [{ type: 'text', text: systemPrompt }, { type: 'image_url', image_url: { url: fullBase64Url } }] }],
         response_format: { type: 'json_object' },
         max_tokens: 1000
-      }, 'https://financeflow.app');
+      });
       const statusCode = response.getResponseCode();
       const body = response.getContentText();
       let json;
@@ -515,9 +553,9 @@ Kalau struk cuma punya 1 item atau kamu tidak bisa membedakan item individual, k
       const errMsg = json.error && json.error.message ? json.error.message : body;
       errors.push(model + ': ' + statusCode + ' - ' + String(errMsg).substring(0, 200));
       const low = String(errMsg).toLowerCase();
-      const retryable = statusCode === 429 || statusCode === 503 || statusCode === 502 || statusCode === 404 || low.indexOf('overloaded') !== -1 || low.indexOf('provider') !== -1;
+      const retryable = statusCode === 429 || statusCode === 503 || statusCode === 502 || statusCode === 504 || statusCode === 404 || statusCode === 400 || low.indexOf('overloaded') !== -1 || low.indexOf('provider') !== -1;
       if (!retryable) {
-        return { success: false, error: (isEn ? 'OpenRouter Error on ' : 'OpenRouter Error pada ') + model + ': ' + errMsg };
+        return { success: false, error: aiHttpError_(statusCode, json, isEn) };
       }
     } catch (e) {
       errors.push(model + ' exception: ' + e.toString());
@@ -593,7 +631,7 @@ function qeAccountsInfo_() {
   return getAccounts().map(a => ({ name: a.name, type: a.type, balance: a.balance, linked: !!a.isLinkedToInvestment }));
 }
 
-function parseQuickEntry(text, lang) {
+async function parseQuickEntry(text, lang) {
   const isEn = lang === 'en';
   text = String(text == null ? '' : text).trim();
   if (!text) return { success: false, error: isEn ? 'Text is empty.' : 'Teks kosong.' };
@@ -626,11 +664,11 @@ function parseQuickEntry(text, lang) {
     + 'JSON FORMAT: {"isTransaction": true, "entries": [{"type": "Expense|Income|Transfer", "amount": 50000, "category": "...", "account": "...", "fromAccount": null, "toAccount": null, "date": "YYYY-MM-DD", "notes": "..."}]}\n'
     + 'MESSAGE: ' + text;
 
-  const models = ['google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'google/gemini-2.0-flash-lite-preview-02-05:free'];
+  const models = ['google/gemini-2.5-flash', 'openai/gpt-4o-mini'];
   let parsed = null; const errors = [];
   for (let mi = 0; mi < models.length && !parsed; mi++) {
     try {
-      const resp = openRouterCall_(apiKey, {
+      const resp = await openRouterCall_(apiKey, {
         model: models[mi], messages: [{ role: 'user', content: prompt }],
         response_format: { type: 'json_object' }, max_tokens: 700, temperature: 0
       });
@@ -639,7 +677,7 @@ function parseQuickEntry(text, lang) {
       if (code !== 200) {
         const em = json.error && json.error.message ? json.error.message : ('HTTP ' + code);
         errors.push(models[mi] + ': ' + em);
-        if (code === 401 || code === 402) return { success: false, error: em };
+        if (code === 401 || code === 402) return { success: false, error: aiHttpError_(code, json, isEn) };
         continue;
       }
       const content = json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
@@ -737,14 +775,14 @@ function undoQuickEntries(ids) {
  * diproses sebagai Quick Entry; selain itu (atau kalau AI bilang bukan transaksi) dijawab sebagai tanya-jawab biasa.
  * Hasil: {kind:'entries', entries, accounts} | {kind:'answer', answer} | {success:false, error}
  */
-function fuluzChat(text, lang) {
+async function fuluzChat(text, lang) {
   text = String(text == null ? '' : text).trim();
   if (looksLikeEntry_(text)) {
-    const r = parseQuickEntry(text, lang);
+    const r = await parseQuickEntry(text, lang);
     if (!r.success) return r;
     if (r.isTransaction) return { success: true, kind: 'entries', entries: r.entries, accounts: r.accounts };
   }
-  const a = askFuluzAI(text, lang);
+  const a = await askFuluzAI(text, lang);
   if (!a.success) return a;
   rememberChat_(text, 'q');
   return { success: true, kind: 'answer', answer: a.answer };
@@ -1851,7 +1889,7 @@ function exportAllData() {
     out.sheets[name] = { headers: t.headers.slice(), rows: rows };
     out.counts[name] = rows.length;
   });
-  // Watchlist Pasar: hanya simbol/label/tipe (harga dihitung ulang oleh GOOGLEFINANCE).
+  // Watchlist Pasar: hanya simbol/label/tipe (harga diambil ulang dari internet).
   try {
     const ws = ensureMarketWatchlistSheet_();
     const last = ws.getLastRow();
@@ -3195,8 +3233,11 @@ function getBillingCycle(dateStrOrObj, cutoffDay) {
 }
 /* ===== Currency.js ===== */
 /**
- * Alfuluz Pro v2 -- Konverter Mata Uang (Frankfurter API, sumber ECB, tanpa API key).
- * VND & RUB tidak didukung Frankfurter sehingga tidak ada di daftar konverter.
+ * Alfuluz Pro -- Konverter Mata Uang. Tanpa API key, dicoba berurutan sampai ada yang menjawab:
+ *   1) Frankfurter (data ECB; sekitar 30 mata uang)
+ *   2) currency-api via jsDelivr (200+ mata uang, termasuk VND & RUB)
+ *   3) currency-api cadangan (Cloudflare Pages)
+ *   4) open.er-api.com (160+ mata uang)
  */
 const CURR_LIST_ = [
   { code: 'IDR', name: 'Rupiah Indonesia' },
@@ -3205,23 +3246,33 @@ const CURR_LIST_ = [
   { code: 'GBP', name: 'Poundsterling Inggris' },
   { code: 'MYR', name: 'Ringgit Malaysia' },
   { code: 'SGD', name: 'Dolar Singapura' },
+  { code: 'BND', name: 'Dolar Brunei' },
   { code: 'THB', name: 'Baht Thailand' },
   { code: 'PHP', name: 'Peso Filipina' },
+  { code: 'VND', name: 'Dong Vietnam' },
   { code: 'AUD', name: 'Dolar Australia' },
+  { code: 'NZD', name: 'Dolar Selandia Baru' },
   { code: 'JPY', name: 'Yen Jepang' },
   { code: 'CNY', name: 'Yuan Tiongkok' },
+  { code: 'TWD', name: 'Dolar Taiwan' },
   { code: 'KRW', name: 'Won Korea Selatan' },
   { code: 'INR', name: 'Rupee India' },
   { code: 'HKD', name: 'Dolar Hong Kong' },
+  { code: 'SAR', name: 'Riyal Arab Saudi' },
+  { code: 'AED', name: 'Dirham Uni Emirat Arab' },
+  { code: 'TRY', name: 'Lira Turki' },
+  { code: 'RUB', name: 'Rubel Rusia' },
   { code: 'CHF', name: 'Franc Swiss' },
-  { code: 'CAD', name: 'Dolar Kanada' }
+  { code: 'CAD', name: 'Dolar Kanada' },
+  { code: 'ZAR', name: 'Rand Afrika Selatan' },
+  { code: 'BRL', name: 'Real Brasil' }
 ];
 
 function getConverterCurrencyList() {
   return CURR_LIST_;
 }
 
-function convertCurrency(amount, fromCode, toCode) {
+async function convertCurrency(amount, fromCode, toCode) {
   amount = Number(amount);
   if (isNaN(amount) || amount < 0) return { success: false, error: 'Nominal tidak valid.' };
   fromCode = String(fromCode || '').trim().toUpperCase();
@@ -3229,7 +3280,7 @@ function convertCurrency(amount, fromCode, toCode) {
   if (!fromCode || !toCode) return { success: false, error: 'Pilih mata uang asal dan tujuan.' };
   if (fromCode === toCode) return { success: true, result: amount, rate: 1, date: '', fromCode: fromCode, toCode: toCode };
 
-  // Kurs diperbarui sekali per hari kerja: cache 1 jam per pasangan (nominal 1 -> dikalikan).
+  // Cache 1 jam per pasangan (nominal 1 -> dikalikan).
   const cacheKey = 'alf_fx_' + fromCode + '_' + toCode;
   const c = cache_();
   try {
@@ -3240,23 +3291,33 @@ function convertCurrency(amount, fromCode, toCode) {
     }
   } catch (e) {}
 
-  const url = 'https://api.frankfurter.app/latest?amount=1&from=' + encodeURIComponent(fromCode) + '&to=' + encodeURIComponent(toCode);
-  try {
-    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
-    const code = res.getResponseCode();
-    const text = res.getContentText();
-    if (code !== 200) return { success: false, error: 'HTTP ' + code + ' dari layanan kurs: ' + text.substring(0, 200) };
-    let json;
-    try { json = JSON.parse(text); } catch (pe) { return { success: false, error: 'Respons layanan kurs bukan JSON valid.' }; }
-    if (!json.rates || typeof json.rates[toCode] !== 'number') {
-      return { success: false, error: 'Pasangan mata uang ' + fromCode + ' → ' + toCode + ' tidak didukung layanan kurs.' };
-    }
-    const rate = json.rates[toCode];
-    try { if (c) c.put(cacheKey, JSON.stringify({ rate: rate, date: json.date || '' }), 3600); } catch (e) {}
-    return { success: true, result: rate * amount, rate: rate, date: json.date || '', fromCode: fromCode, toCode: toCode };
-  } catch (e) {
-    return { success: false, error: 'Gagal mengambil kurs terkini: ' + e.toString() };
+  const f = fromCode.toLowerCase(), t = toCode.toLowerCase();
+  const fromCdn = j => (j && j[f] && typeof j[f][t] === 'number') ? { rate: j[f][t], date: j.date || '' } : null;
+  const sources = [
+    { url: 'https://api.frankfurter.dev/v1/latest?base=' + encodeURIComponent(fromCode) + '&symbols=' + encodeURIComponent(toCode),
+      parse: j => (j && j.rates && typeof j.rates[toCode] === 'number') ? { rate: j.rates[toCode], date: j.date || '' } : null },
+    { url: 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/' + encodeURIComponent(f) + '.json', parse: fromCdn },
+    { url: 'https://latest.currency-api.pages.dev/v1/currencies/' + encodeURIComponent(f) + '.json', parse: fromCdn },
+    { url: 'https://open.er-api.com/v6/latest/' + encodeURIComponent(fromCode),
+      parse: j => (j && j.result === 'success' && j.rates && typeof j.rates[toCode] === 'number')
+        ? { rate: j.rates[toCode], date: j.time_last_update_unix ? new Date(j.time_last_update_unix * 1000).toISOString().slice(0, 10) : '' } : null }
+  ];
+
+  let answered = false;
+  for (let i = 0; i < sources.length; i++) {
+    try {
+      const res = await UrlFetchApp.fetchAsync(sources[i].url, { timeoutMs: 12000 });
+      if (res.getResponseCode() !== 200) continue;
+      let json; try { json = JSON.parse(res.getContentText()); } catch (pe) { continue; }
+      answered = true;
+      const got = sources[i].parse(json);
+      if (!got || !(got.rate > 0)) continue;
+      try { if (c) c.put(cacheKey, JSON.stringify({ rate: got.rate, date: got.date }), 3600); } catch (e) {}
+      return { success: true, result: got.rate * amount, rate: got.rate, date: got.date, fromCode: fromCode, toCode: toCode };
+    } catch (e) { /* coba sumber berikutnya */ }
   }
+  if (answered) return { success: false, error: 'Pasangan mata uang ' + fromCode + ' → ' + toCode + ' tidak didukung layanan kurs.' };
+  return { success: false, error: 'Gagal mengambil kurs. Periksa koneksi internet Anda, lalu coba lagi.' };
 }
 
 /* ===== Debts.js ===== */
@@ -4068,254 +4129,226 @@ function saveFinancialFreedomPurpose(declared, text) {
 
 /* ===== Market.js ===== */
 /**
- * Alfuluz Pro v2 -- Harga Pasar (Saham & Index) via GOOGLEFINANCE
- *
- * Formula GOOGLEFINANCE ditaruh PERMANEN di kolom D-G sheet "Watchlist Pasar"
- * dan spreadsheet dihitung ulang tiap menit; aplikasi hanya MEMBACA nilainya,
- * jadi tidak pernah menggantung menunggu Google.
- *
- * Simbol: AAPL, IDX:BBCA, IDX:COMPOSITE (IHSG), INDEXSP:.INX (S&P 500).
- * Data tertunda ~15-20 menit dan bukan API resmi ber-SLA -- jangan dipakai
- * sebagai dasar keputusan trading real-time. Kripto sengaja tidak didukung.
+ * Alfuluz Pro -- Harga Pasar (versi web, tanpa Google Sheets).
+ *   Kripto & Emas : CoinGecko (langsung dari browser, tanpa API key). Emas = harga emas dunia (spot) per gram dalam Rupiah.
+ *   Saham & Index : Yahoo Finance. Yahoo memblokir akses langsung dari browser, jadi lewat perantara (proxy):
+ *                   (1) proxy milik Anda di config.js -> marketProxy (disarankan, lihat PANDUAN_HARGA_SAHAM.md)
+ *                   (2) proxy publik allorigins.win sebagai cadangan.
+ * Daftar pantau (simbol/label/tipe) disimpan di database; harga terakhir disimpan di perangkat ini saja (localStorage).
+ * Data tertunda dan tanpa jaminan -- jangan dipakai sebagai dasar keputusan trading real-time.
  */
-
 const GF_COLS_ = { SYMBOL: 1, LABEL: 2, TYPE: 3, PRICE: 4, CHANGE_PCT: 5, CURRENCY: 6, NAME: 7 };
 const GF_HEADERS_ = SCHEMA_['Watchlist Pasar'];
+const MKT_STORE_KEY_ = 'alf_mkt_prices_v1';
+const MKT_FRESH_MS_ = 60 * 1000;
+const MKT_MIN_GAP_MS_ = 15 * 1000;
+const MKT_TYPES_ = ['Saham', 'Index', 'Kripto', 'Emas', 'Lainnya'];
+const OZ_GRAM_ = 31.1034768;
+let MKT_MEM_ = null, MKT_LAST_REFRESH_ = 0, MKT_BUSY_ = null;
 
-// Spreadsheet berlokal desimal-koma (Indonesia, Jerman, Prancis, dst.) memakai ";" sebagai
-// pemisah argumen formula; tanpa itu GOOGLEFINANCE("AAPL","price") menjadi #ERROR!.
-const COMMA_DECIMAL_LANGS_ = ['id', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'ru', 'tr', 'pl', 'cs', 'da', 'fi', 'nb', 'no', 'sv', 'uk', 'vi', 'hu', 'ro', 'el', 'bg', 'hr', 'sk', 'sl', 'lt', 'lv', 'et', 'ca', 'eu', 'gl'];
+const CG_IDS_ = {
+  BTC: 'bitcoin', ETH: 'ethereum', USDT: 'tether', USDC: 'usd-coin', BNB: 'binancecoin', SOL: 'solana', XRP: 'ripple',
+  ADA: 'cardano', DOGE: 'dogecoin', TRX: 'tron', TON: 'the-open-network', DOT: 'polkadot', LTC: 'litecoin',
+  AVAX: 'avalanche-2', LINK: 'chainlink', SHIB: 'shiba-inu', XLM: 'stellar', PEPE: 'pepe', MATIC: 'matic-network',
+  POL: 'polygon-ecosystem-token', BCH: 'bitcoin-cash', ATOM: 'cosmos', NEAR: 'near', UNI: 'uniswap', ETC: 'ethereum-classic'
+};
+const YF_INDEX_MAP_ = {
+  'INDEXSP:.INX': '^GSPC', 'INDEXDJX:.DJI': '^DJI', 'INDEXNASDAQ:.IXIC': '^IXIC', 'INDEXRUSSELL:RUT': '^RUT',
+  'INDEXHANGSENG:HSI': '^HSI', 'INDEXNIKKEI:NI225': '^N225', 'INDEXFTSE:UKX': '^FTSE', 'INDEXDB:DAX': '^GDAXI'
+};
 
-function gfSeparator_() {
-  try {
-    const saved = PropertiesService.getDocumentProperties().getProperty('ALF_GF_SEP');
-    if (saved === ',' || saved === ';') return saved;
-  } catch (e) {}
-  try {
-    const loc = String(ss_().getSpreadsheetLocale() || '').toLowerCase();
-    const lang = loc.split(/[_-]/)[0];
-    if (loc === 'en_za' || loc === 'de_ch') return ',';
-    return COMMA_DECIMAL_LANGS_.indexOf(lang) !== -1 ? ';' : ',';
-  } catch (e) { return ','; }
+function mktCfg_() { try { return window.ALF_CONFIG || {}; } catch (e) { return {}; } }
+function mktLoad_() {
+  if (MKT_MEM_) return MKT_MEM_;
+  try { MKT_MEM_ = JSON.parse(localStorage.getItem(MKT_STORE_KEY_) || '{}') || {}; } catch (e) { MKT_MEM_ = {}; }
+  return MKT_MEM_;
+}
+function mktSave_() { try { localStorage.setItem(MKT_STORE_KEY_, JSON.stringify(MKT_MEM_ || {})); } catch (e) {} }
+
+/** Simbol gaya Google Finance lama (IDX:BBCA, INDEXSP:.INX, NASDAQ:AAPL) diterjemahkan ke simbol Yahoo. */
+function mktYahooSymbol_(sym) {
+  const s = String(sym || '').trim().toUpperCase();
+  if (s.indexOf(':') === -1) return s;
+  if (YF_INDEX_MAP_[s]) return YF_INDEX_MAP_[s];
+  const parts = s.split(':'), ex = parts[0], tk = parts.slice(1).join(':');
+  if (ex === 'IDX') return tk === 'COMPOSITE' ? '^JKSE' : tk + '.JK';
+  return tk;
 }
 
-function setGfFormulasForRow_(sheet, row, symbol) {
-  const s = String(symbol).replace(/"/g, '""');
-  const p = gfSeparator_();
-  sheet.getRange(row, GF_COLS_.PRICE, 1, 4).setFormulas([[
-    '=GOOGLEFINANCE("' + s + '"' + p + '"price")',
-    '=GOOGLEFINANCE("' + s + '"' + p + '"changepct")',
-    '=GOOGLEFINANCE("' + s + '"' + p + '"currency")',
-    '=GOOGLEFINANCE("' + s + '"' + p + '"name")'
-  ]]);
+/** Tentukan sumber data & kunci cache untuk satu baris watchlist. */
+function mktNormalize_(symbol, type) {
+  const up = String(symbol || '').trim().toUpperCase();
+  const ty = String(type || '');
+  if (ty === 'Emas' || up === 'XAU' || up === 'EMAS' || up === 'GOLD') return { kind: 'gold', key: 'pax-gold', cacheKey: 'g:xau' };
+  if (ty === 'Kripto' || ty === 'Crypto') {
+    const id = CG_IDS_[up] || String(symbol || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+    return { kind: 'crypto', key: id, cacheKey: 'c:' + id };
+  }
+  const y = mktYahooSymbol_(symbol);
+  return { kind: 'yahoo', key: y, cacheKey: 'y:' + y };
 }
 
-function rewriteAllGfFormulas_(sheet) {
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return;
-  const syms = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
-  for (let i = 0; i < syms.length; i++) if (syms[i][0]) setGfFormulasForRow_(sheet, i + 2, syms[i][0]);
-}
-
-/** Kalau SEMUA sel harga menampilkan #ERROR! (galat parse formula), balik pemisah lalu tulis ulang. */
-function autoFixGfSeparator_(sheet) {
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return false;
-  SpreadsheetApp.flush();
-  const disp = sheet.getRange(2, GF_COLS_.PRICE, lastRow - 1, 1).getDisplayValues().map(r => r[0]);
-  if (!disp.length || !disp.every(v => String(v).indexOf('#ERROR') === 0)) return false;
-  const flipped = gfSeparator_() === ';' ? ',' : ';';
-  try { PropertiesService.getDocumentProperties().setProperty('ALF_GF_SEP', flipped); } catch (e) {}
-  rewriteAllGfFormulas_(sheet);
-  SpreadsheetApp.flush();
-  return true;
-}
-
-/**
- * Pastikan sheet + header + formula siap. Pemeriksaan "berat" (header, interval
- * hitung ulang, backfill formula) hanya dijalankan sekali per jam (flag cache)
- * supaya membuka tab Pasar tetap instan.
- */
-function ensureMarketWatchlistSheet_(forceCheck) {
+function ensureMarketWatchlistSheet_() {
   const ss = ss_();
-  let sheet = ss.getSheetByName('Watchlist Pasar');
-  let isNew = false;
-  if (!sheet) { sheet = ss.insertSheet('Watchlist Pasar'); isNew = true; }
+  return ss.getSheetByName('Watchlist Pasar') || ss.insertSheet('Watchlist Pasar');
+}
 
-  const c = cache_();
-  const flagKey = 'alf_gf_checked';
-  const checked = !isNew && !forceCheck && c && c.get(flagKey);
-  if (checked) return sheet;
+function mktRows_() {
+  const sheet = ensureMarketWatchlistSheet_();
+  const last = sheet.getLastRow();
+  if (last < 2) return [];
+  return sheet.getRange(2, 1, last - 1, 3).getValues().filter(r => r[0])
+    .map(r => ({ symbol: String(r[0]), label: String(r[1] || r[0]), type: String(r[2] || 'Lainnya') }));
+}
 
-  const currentHeaders = sheet.getRange(1, 1, 1, GF_HEADERS_.length).getValues()[0];
-  if (GF_HEADERS_.some((h, i) => currentHeaders[i] !== h)) {
-    sheet.getRange(1, 1, 1, GF_HEADERS_.length).setValues([GF_HEADERS_]);
-    styleHeader_(sheet);
-  }
-
+/** Isi contoh watchlist sekali saja, hanya oleh Pengelola (Pemantau tidak boleh menulis). */
+function mktSeedIfNeeded_() {
   try {
-    if (ss.getRecalculationInterval() !== SpreadsheetApp.RecalculationInterval.ON_CHANGE_AND_MINUTE) {
-      ss.setRecalculationInterval(SpreadsheetApp.RecalculationInterval.ON_CHANGE_AND_MINUTE);
+    if (!(window.AlfStore && window.AlfStore.canWrite)) return;
+    const dp = PropertiesService.getDocumentProperties();
+    const sheet = ensureMarketWatchlistSheet_();
+    if (!dp.getProperty('ALF_GF_SEEDED') && sheet.getLastRow() <= 1) {
+      [['^JKSE', 'IHSG', 'Index'], ['^GSPC', 'S&P 500', 'Index'], ['BBCA.JK', 'Bank BCA', 'Saham'], ['AAPL', 'Apple Inc.', 'Saham']]
+        .forEach((d, i) => sheet.getRange(i + 2, 1, 1, 3).setValues([d]));
+      dp.setProperty('ALF_GF_SEEDED', '1');
     }
-  } catch (e) { /* tidak didukung di konteks tertentu */ }
-
-  // Backfill formula untuk baris yang belum punya (migrasi dari versi lama), dan tulis ulang
-  // formula yang pemisah argumennya tidak cocok dengan locale spreadsheet.
-  const lastRow = sheet.getLastRow();
-  if (lastRow > 1) {
-    const firstF = sheet.getRange(2, GF_COLS_.PRICE, 1, 1).getFormulas()[0][0];
-    if (firstF && firstF.indexOf('GOOGLEFINANCE') !== -1) {
-      const want = gfSeparator_();
-      const has = firstF.indexOf('";"') !== -1 ? ';' : (firstF.indexOf('","') !== -1 ? ',' : want);
-      if (has !== want) rewriteAllGfFormulas_(sheet);
+    if (!dp.getProperty('ALF_MKT_SEEDED_V2')) {
+      const have = mktRows_().map(r => r.symbol.toUpperCase());
+      [['BTC', 'Bitcoin', 'Kripto'], ['XAU', 'Emas (per gram)', 'Emas']].forEach(d => {
+        if (have.indexOf(d[0]) === -1) sheet.getRange(sheet.getLastRow() + 1, 1, 1, 3).setValues([d]);
+      });
+      dp.setProperty('ALF_MKT_SEEDED_V2', '1');
     }
-    const meta = sheet.getRange(2, 1, lastRow - 1, 3).getValues();
-    const formulas = sheet.getRange(2, GF_COLS_.PRICE, lastRow - 1, 1).getFormulas();
-    for (let i = 0; i < meta.length; i++) {
-      if (meta[i][0] && !formulas[i][0]) setGfFormulasForRow_(sheet, i + 2, meta[i][0]);
-    }
-  }
-
-  // Contoh bawaan: hanya SEKALI seumur hidup spreadsheet, dan hanya jika kosong.
-  let seeded = null;
-  try { seeded = PropertiesService.getDocumentProperties().getProperty('ALF_GF_SEEDED'); } catch (e) {}
-  if (!seeded && sheet.getLastRow() <= 1) {
-    [
-      ['IDX:COMPOSITE', 'IHSG', 'Index'],
-      ['INDEXSP:.INX', 'S&P 500', 'Index'],
-      ['AAPL', 'Apple Inc.', 'Saham'],
-      ['IDX:BBCA', 'Bank BCA', 'Saham']
-    ].forEach((d, i) => {
-      sheet.getRange(i + 2, 1, 1, 3).setValues([d]);
-      setGfFormulasForRow_(sheet, i + 2, d[0]);
-    });
-  }
-  try { PropertiesService.getDocumentProperties().setProperty('ALF_GF_SEEDED', '1'); } catch (e) {}
-
-  if (c) { try { c.put(flagKey, '1', 3600); } catch (e) {} }
-  return sheet;
-}
-
-function classifyGfValue_(value) {
-  if (typeof value === 'number') return 'ok';
-  if (value === '' || value === null || value === undefined) return 'pending';
-  // Sheets mengembalikan "Loading..." selagi GOOGLEFINANCE masih menghitung (belum error).
-  if (typeof value === 'string' && /loading/i.test(value)) return 'pending';
-  return 'invalid';
-}
-
-function rowToMarketItem_(row) {
-  const symbol = row[GF_COLS_.SYMBOL - 1];
-  const label = row[GF_COLS_.LABEL - 1];
-  const type = row[GF_COLS_.TYPE - 1];
-  const priceRaw = row[GF_COLS_.PRICE - 1];
-  const changeRaw = row[GF_COLS_.CHANGE_PCT - 1];
-  const currencyRaw = row[GF_COLS_.CURRENCY - 1];
-  const nameRaw = row[GF_COLS_.NAME - 1];
-  const status = classifyGfValue_(priceRaw);
-
-  // currency/name adalah formula terpisah; bisa gagal (#N/A) sendiri-sendiri.
-  const isErr = v => typeof v === 'string' && v.trim().startsWith('#');
-  return {
-    symbol: symbol,
-    label: label || symbol,
-    type: type || 'Lainnya',
-    price: status === 'ok' ? priceRaw : null,
-    changePct: typeof changeRaw === 'number' ? changeRaw : null,
-    currency: (typeof currencyRaw === 'string' && !isErr(currencyRaw)) ? currencyRaw : '',
-    name: (typeof nameRaw === 'string' && !isErr(nameRaw)) ? nameRaw : '',
-    status: status,
-    error: status === 'invalid'
-      ? 'Simbol tidak ditemukan / tidak didukung Google Finance (Google: ' + String(priceRaw).substring(0, 40) + ')'
-      : (status === 'pending' ? 'Sedang memuat harga dari Google Finance...' : '')
-  };
-}
-
-/** Baca baris watchlist; sel yang tampil "Loading..." dianggap kosong (pending), bukan error. */
-function readMarketRows_(sheet, firstRow, count) {
-  const rng = sheet.getRange(firstRow, 1, count, GF_HEADERS_.length);
-  const vals = rng.getValues();
-  let disp = null;
-  try { disp = rng.getDisplayValues(); } catch (e) {}
-  if (disp) {
-    for (let i = 0; i < vals.length; i++) {
-      for (let j = 3; j < GF_HEADERS_.length; j++) {
-        if (typeof vals[i][j] === 'string' && /loading|memuat/i.test(String(disp[i][j]))) vals[i][j] = '';
-      }
-    }
-  }
-  return vals;
+  } catch (e) { /* tidak fatal */ }
 }
 
 function getMarketWatchlist() {
   try {
-    const sheet = ensureMarketWatchlistSheet_();
-    const lastRow = sheet.getLastRow();
-    if (lastRow < 2) return [];
-    return readMarketRows_(sheet, 2, lastRow - 1).filter(r => r[0]).map(rowToMarketItem_);
-  } catch (e) {
-    return [];
-  }
+    mktSeedIfNeeded_();
+    const store = mktLoad_(), now = Date.now();
+    return mktRows_().map(it => {
+      const c = store[mktNormalize_(it.symbol, it.type).cacheKey];
+      const out = { symbol: it.symbol, label: it.label, type: it.type, price: null, changePct: null, currency: '', name: '', status: 'pending', error: '', stale: true };
+      if (c && c.status === 'ok') {
+        out.price = c.price; out.changePct = typeof c.changePct === 'number' ? c.changePct : null;
+        out.currency = c.currency || ''; out.name = c.name || ''; out.status = 'ok'; out.stale = (now - c.ts) > MKT_FRESH_MS_;
+      } else if (c && c.status === 'invalid') {
+        out.status = 'invalid'; out.error = c.error || 'Harga tidak tersedia.'; out.stale = (now - c.ts) > 5 * 60 * 1000;
+      }
+      return out;
+    });
+  } catch (e) { return []; }
 }
 
-function refreshMarketPrices() {
-  try {
-    const sheet = ensureMarketWatchlistSheet_(true);
-    rewriteAllGfFormulas_(sheet);
-    SpreadsheetApp.flush();
-    autoFixGfSeparator_(sheet);
-    Utilities.sleep(3000);
-  } catch (e) { /* tetap coba baca */ }
+async function mktFetchCoinGecko_(ids) {
+  let url = 'https://api.coingecko.com/api/v3/simple/price?ids=' + encodeURIComponent(ids.join(',')) + '&vs_currencies=idr&include_24hr_change=true';
+  const key = mktCfg_().coingeckoKey;
+  if (key) url += '&x_cg_demo_api_key=' + encodeURIComponent(key);
+  const res = await UrlFetchApp.fetchAsync(url, { timeoutMs: 15000 });
+  const code = res.getResponseCode();
+  if (code === 429) throw new Error('CoinGecko sedang membatasi permintaan. Tunggu sekitar 1 menit lalu coba lagi.');
+  if (code !== 200) throw new Error('CoinGecko tidak dapat dijangkau (HTTP ' + code + ').');
+  return JSON.parse(res.getContentText());
+}
+
+async function mktFetchYahoo_(sym) {
+  const cfg = mktCfg_();
+  const target = 'https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(sym) + '?interval=1d&range=1d';
+  const tries = [];
+  if (cfg.marketProxy) tries.push(String(cfg.marketProxy) + encodeURIComponent(target));
+  tries.push('https://api.allorigins.win/raw?url=' + encodeURIComponent(target));
+  let lastErr = '';
+  for (let i = 0; i < tries.length; i++) {
+    try {
+      const res = await UrlFetchApp.fetchAsync(tries[i], { timeoutMs: 15000 });
+      const code = res.getResponseCode();
+      let j = null; try { j = JSON.parse(res.getContentText()); } catch (pe) {}
+      const r = j && j.chart && j.chart.result && j.chart.result[0];
+      if (!r) {
+        const d = j && j.chart && j.chart.error && j.chart.error.description;
+        if (d) return { notFound: true, error: 'Simbol "' + sym + '" tidak ditemukan di Yahoo Finance. Periksa penulisannya (contoh saham IDX: BBCA.JK).' };
+        lastErr = 'HTTP ' + code; continue;
+      }
+      const m = r.meta || {};
+      const price = Number(m.regularMarketPrice);
+      if (!isFinite(price)) { lastErr = 'harga kosong'; continue; }
+      const prev = Number(m.previousClose != null ? m.previousClose : m.chartPreviousClose);
+      return { price: price, changePct: (isFinite(prev) && prev > 0) ? (price - prev) / prev * 100 : null, currency: m.currency || '', name: m.shortName || m.longName || '' };
+    } catch (e) { lastErr = (e && e.message) || String(e); }
+  }
+  return { error: 'Tidak dapat mengambil harga saham/index saat ini (' + lastErr + '). Layanan perantara mungkin sedang sibuk. Coba lagi nanti, atau pasang proxy sendiri (lihat PANDUAN_HARGA_SAHAM.md).' };
+}
+
+async function mktRefreshAll_(items) {
+  const store = mktLoad_(), now = Date.now();
+  const cryptoIds = [], yahoo = []; let needGold = false;
+  items.forEach(it => {
+    const n = mktNormalize_(it.symbol, it.type);
+    if (n.kind === 'crypto') { if (n.key && cryptoIds.indexOf(n.key) === -1) cryptoIds.push(n.key); }
+    else if (n.kind === 'gold') needGold = true;
+    else if (yahoo.indexOf(n.key) === -1) yahoo.push(n.key);
+  });
+  const mark = (cacheKey, val) => { store[cacheKey] = Object.assign({ ts: now }, val); };
+
+  // Kripto + emas: satu permintaan CoinGecko
+  const ids = cryptoIds.slice(); if (needGold) ids.push('pax-gold');
+  if (ids.length) {
+    let cg = null, cgErr = '';
+    try { cg = await mktFetchCoinGecko_(ids); } catch (e) { cgErr = (e && e.message) || String(e); }
+    cryptoIds.forEach(id => {
+      const d = cg && cg[id];
+      if (d && typeof d.idr === 'number') mark('c:' + id, { status: 'ok', price: d.idr, changePct: typeof d.idr_24h_change === 'number' ? d.idr_24h_change : null, currency: 'IDR', name: id });
+      else if (cg) mark('c:' + id, { status: 'invalid', error: 'ID koin "' + id + '" tidak ditemukan di CoinGecko. Gunakan kode umum (BTC, ETH, SOL) atau ID CoinGecko (mis. bitcoin).' });
+      else if (!(store['c:' + id] && store['c:' + id].status === 'ok')) mark('c:' + id, { status: 'invalid', error: cgErr });
+    });
+    if (needGold) {
+      const d = cg && cg['pax-gold'];
+      if (d && typeof d.idr === 'number') mark('g:xau', { status: 'ok', price: d.idr / OZ_GRAM_, changePct: typeof d.idr_24h_change === 'number' ? d.idr_24h_change : null, currency: 'IDR/gram', name: 'Emas dunia (spot)' });
+      else if (!(store['g:xau'] && store['g:xau'].status === 'ok')) mark('g:xau', { status: 'invalid', error: cgErr || 'Harga emas tidak tersedia.' });
+    }
+  }
+  // Saham & index: satu per satu (menjaga batas layanan perantara)
+  for (let i = 0; i < yahoo.length; i++) {
+    const r = await mktFetchYahoo_(yahoo[i]);
+    if (r.price != null) mark('y:' + yahoo[i], { status: 'ok', price: r.price, changePct: r.changePct, currency: r.currency, name: r.name });
+    else if (r.notFound || !(store['y:' + yahoo[i]] && store['y:' + yahoo[i]].status === 'ok')) mark('y:' + yahoo[i], { status: 'invalid', error: r.error });
+  }
+  mktSave_();
+}
+
+async function refreshMarketPrices() {
+  // Klik berulang tidak menembak layanan lagi (melindungi batas CoinGecko/proxy).
+  if (MKT_BUSY_) { try { await MKT_BUSY_; } catch (e) {} return getMarketWatchlist(); }
+  if (Date.now() - MKT_LAST_REFRESH_ < MKT_MIN_GAP_MS_) return getMarketWatchlist();
+  MKT_LAST_REFRESH_ = Date.now();
+  MKT_BUSY_ = mktRefreshAll_(mktRows_());
+  try { await MKT_BUSY_; } catch (e) { /* hasil lama tetap ditampilkan */ } finally { MKT_BUSY_ = null; }
   return getMarketWatchlist();
 }
 
-/** Diagnosa untuk menu: tampilkan isi sel harga & formula tiap simbol. */
-function diagnoseMarket() {
-  const ui = SpreadsheetApp.getUi();
-  const sheet = ensureMarketWatchlistSheet_(true);
-  const lastRow = sheet.getLastRow();
-  const lines = ['Locale: ' + ss_().getSpreadsheetLocale() + ' | pemisah formula: "' + gfSeparator_() + '"'];
-  for (let r = 2; r <= lastRow; r++) {
-    const rng = sheet.getRange(r, 1, 1, GF_HEADERS_.length);
-    const v = rng.getValues()[0], d = rng.getDisplayValues()[0], f = rng.getFormulas()[0];
-    if (!v[0]) continue;
-    lines.push(v[0] + ' | harga=' + d[3] + ' | currency=' + d[5] + ' | formula=' + (f[3] || '(TIDAK ADA FORMULA)'));
-  }
-  ui.alert('Diagnosa Harga Pasar', lines.join('\n'), ui.ButtonSet.OK);
-}
+function diagnoseMarket() { return { success: true, message: 'Harga pasar memakai CoinGecko (kripto, emas) dan Yahoo Finance via proxy (saham, index).' }; }
 
-function addMarketWatch(symbol, label, type) {
+async function addMarketWatch(symbol, label, type) {
   symbol = String(symbol || '').trim();
   if (!symbol) return { success: false, error: 'Simbol tidak boleh kosong.' };
-
-  return withLock_(() => {
+  if (MKT_TYPES_.indexOf(type) === -1) type = 'Lainnya';
+  const added = withLock_(() => {
     const sheet = ensureMarketWatchlistSheet_();
     const lastRow = sheet.getLastRow();
     if (lastRow > 1) {
       const existing = sheet.getRange(2, 1, lastRow - 1, 1).getValues().map(r => String(r[0]).toUpperCase());
       if (existing.includes(symbol.toUpperCase())) return { success: false, error: 'Simbol ini sudah ada di watchlist.' };
     }
-
-    const newRow = sheet.getLastRow() + 1;
     const finalLabel = (label && String(label).trim()) ? String(label).trim() : symbol;
-    sheet.getRange(newRow, 1, 1, 3).setValues([[symbol, finalLabel, type || 'Lainnya']]);
-    setGfFormulasForRow_(sheet, newRow, symbol);
-    SpreadsheetApp.flush();
-    autoFixGfSeparator_(sheet);
-
-    // Tunggu singkat (maks ~9 dtk). GOOGLEFINANCE dihitung asinkron oleh Google dan sering
-    // belum selesai (atau sementara #N/A) selama skrip masih berjalan, jadi simbol TIDAK
-    // PERNAH ditolak/dihapus hanya karena belum ada harga. Simbol tetap disimpan; kalau
-    // memang salah, barisnya tampil merah di daftar dan bisa dihapus manual.
-    let item = null;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      Utilities.sleep(1500);
-      item = rowToMarketItem_(readMarketRows_(sheet, newRow, 1)[0]);
-      if (item.status === 'ok') break;
-    }
-    if (item && item.status === 'ok') return { success: true, pending: false };
-    return { success: true, pending: true, message: 'Simbol disimpan. Google Finance belum mengembalikan harga; tunggu 1-2 menit lalu klik Refresh. Jika tetap muncul "tidak ditemukan", hapus lalu periksa format simbol (contoh: AAPL, IDX:BBCA, IDX:COMPOSITE, INDEXSP:.INX).' };
+    sheet.getRange(sheet.getLastRow() + 1, 1, 1, 3).setValues([[symbol, finalLabel, type]]);
+    return { success: true };
   });
+  if (!added.success) return added;
+  MKT_LAST_REFRESH_ = 0;
+  try { await refreshMarketPrices(); } catch (e) {}
+  const item = getMarketWatchlist().filter(x => x.symbol === symbol)[0];
+  if (item && item.status === 'ok') return { success: true, pending: false };
+  return { success: true, pending: true, message: 'Simbol disimpan, tetapi harga belum bisa diambil: ' + ((item && item.error) || 'coba tekan Refresh sebentar lagi.') };
 }
 
 function deleteMarketWatch(symbol) {

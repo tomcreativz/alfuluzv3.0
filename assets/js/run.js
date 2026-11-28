@@ -6,7 +6,7 @@
   var VIEWER_OK = {};
   ['saveAppLanguage', 'saveAppTheme', 'saveUserName', 'saveFuluzAiKey', 'deleteFuluzAiKey', 'clearChatHistory', 'deleteChatHistoryItem',
     'markNotificationsRead', 'clearNotifications', 'saveNotificationPrefs', 'askFuluzAI', 'generateFinancialPrediction', 'scanReceipt',
-    'parseQuickEntry', 'fuluzChat', 'convertCurrency', 'exportAllData'].forEach(function (n) { VIEWER_OK[n] = 1; });
+    'parseQuickEntry', 'fuluzChat', 'convertCurrency', 'exportAllData', 'refreshMarketPrices'].forEach(function (n) { VIEWER_OK[n] = 1; });
   // Pekerjaan latar yang menulis data: dilewati untuk Pemantau.
   var VIEWER_SKIP = { processAutoPayBills: { success: true, processed: 0, names: [] }, recordDailySnapshots: { success: true } };
 
@@ -20,7 +20,8 @@
         if (!READ.test(name) && !VIEWER_OK[name]) throw new Error('Akun Pemantau hanya dapat melihat data.');
       }
       var v = window.AlfBackend.call(name, args);
-      return v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+      // Fungsi backend boleh async (AI, kurs, harga pasar): tunggu hasilnya, baru salin.
+      return Promise.resolve(v).then(function (r) { return r === undefined ? undefined : JSON.parse(JSON.stringify(r)); });
     });
   }
   function defaultFail(e) { try { console.error('Backend error:', e); } catch (x) {} }

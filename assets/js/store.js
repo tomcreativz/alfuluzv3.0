@@ -184,10 +184,36 @@
       };
     });
   }
+
+  /* Tombol/menu yang mengubah data disembunyikan untuk Pemantau (server tetap menolak penulisan walau tombolnya lolos). */
+  var RO_HIDE = ['showAddAccountForm', 'showAddAssetForm', 'showAddBillForm', 'showAddDebtForm', 'showAddIncomeScheduleForm', 'showAddInvestmentForm',
+    'openBudgetModal', 'openEfSettingsModal', 'openFiTargetModal', 'openGoalEditor', 'promptSellInvestment', 'promptUpdateInvestment',
+    'payBill', 'payDebtPrompt', 'receiveIncomePrompt', 'promptUpdateGoal', 'promptDecreaseGoal', 'promptUpdateAssetValue', 'applyAutoAssetValue',
+    'confirmDeleteAsset', 'confirmDeleteBill', 'confirmDeleteDebt', 'confirmDeleteGoal', 'confirmDeleteIncomeSchedule', 'confirmDeleteInvestment',
+    'confirmDeleteMarketWatch', 'confirmDeleteAccount', 'confirmDeleteTrx', 'startEditTrx', 'historyDeleteSelected', 'historyDetailDelete',
+    'historyDetailEdit', 'toggleHistorySelect', 'gsSave', 'gsDelete', 'toggleIntegrationState', 'toggleAssetIntegrationState',
+    'onCategoryColorChange_', 'openCategoryColorsModal', 'onEfModeChange', 'saveEfManualExpense', 'saveEfTarget', 'saveLiquidTypes', 'saveSettings',
+    'saveCurrencySetting', 'declareLevel5Purpose', 'disableAutoPayTriggerBtn', 'enableAutoPayTriggerBtn', 'restoreBackupFromFile',
+    'submitAddAccount', 'submitAddAsset', 'submitAddBill', 'submitAddDebt', 'submitAddIncomeSchedule', 'submitAddInvestment', 'submitAddMarketWatch',
+    'submitBudgetModal', 'submitEditAccount', 'submitEditInv', 'submitFiTarget', 'submitInvDetail', 'submitPayAutoBill', 'submitPayBill',
+    'submitPayDebt', 'submitQuickBar', 'submitReceiveIncome', 'submitScanReview', 'submitSellInv', 'submitTransaction', 'toggleAccMenu', 'toggleBudgetMenu'];
+  function readOnlyCss() {
+    var sel = [];
+    RO_HIDE.forEach(function (f) {
+      ['onclick', 'onchange', 'onsubmit'].forEach(function (a) { sel.push('body.alf-ro [' + a + '*="' + f + '("]'); });
+    });
+    sel.push('body.alf-ro [onclick*="switchTab(\'transaction\')"]');
+    sel.push('body.alf-ro #market-add-btn');
+    return sel.join(',') + '{display:none!important}';
+  }
   function injectChrome() {
     /* Dialog anggota & peran dibuka dari Menu > Pengaturan (tidak ada lagi tombol melayang). */
     window.alfOpenMembers = function () { membersModal().catch(function (e) { alert(e.message || e); }); };
     if (!S.canWrite) {
+      document.body.classList.add('alf-ro');
+      var st = document.createElement('style');
+      st.textContent = readOnlyCss();
+      document.head.appendChild(st);
       var t = el('div', 'position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:2147483100;background:#f59e0b;color:#fff;font:700 11px/1 system-ui,sans-serif;padding:6px 12px;border-radius:999px;pointer-events:none', 'MODE PEMANTAU · hanya lihat');
       document.body.appendChild(t);
     }
