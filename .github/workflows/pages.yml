@@ -21,7 +21,7 @@ jobs:
       - name: Siapkan folder publik (tanpa skrip server & dokumentasi)
         run: |
           mkdir _site
-          cp -r index.html config.js assets .nojekyll _site/
+          cp -r index.html config.js assets .nojekyll manifest.webmanifest sw.js icons _site/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
