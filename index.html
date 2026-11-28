@@ -187,7 +187,7 @@
   var real = g.run;
   var READ = /^(get|is)[A-Z]/;
   // Panggilan latar yang tidak mengubah data yang ditampilkan: jangan membuang cache/seed.
-  var SILENT = { recordDailySnapshots: 1, markNotificationsRead: 1, clearNotifications: 1, saveNotificationPrefs: 1 };
+  var SILENT = { recordDailySnapshots: 1, markNotificationsRead: 1, clearNotifications: 1, saveNotificationPrefs: 1, refreshMarketPrices: 1, convertCurrency: 1, askFuluzAI: 1, generateFinancialPrediction: 1, fuluzChat: 1, parseQuickEntry: 1, scanReceipt: 1 };
   var NOCACHE = { getNotifications: 1, getMarketWatchlist: 1, getInitialBundle: 1, getWebAppUrl: 1, getApiKeys: 1, getPagesBundle: 1 };
   var TTL = 30000, SEED_TTL = 20000;
   var seed = {}, cache = {}, inflight = {}, gen = 0;
@@ -3882,13 +3882,13 @@
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <div class="lg:col-span-1 bg-white dark:bg-[#1a222f] p-5 rounded-2xl border border-gray-100 dark:border-gray-800 shadow-sm">
             <h3 class="text-sm font-bold dark:text-white mb-1" data-i18n="market_add_title">Tambah ke Watchlist</h3>
-            <p class="text-[9px] text-gray-400 mb-4" data-i18n="market_add_subtitle">Data harga diambil langsung dari Google Finance.</p>
+            <p class="text-[9px] text-gray-400 mb-4" data-i18n="market_add_subtitle">Harga kripto dan emas dari CoinGecko, saham dan index dari Yahoo Finance.</p>
 
             <div class="space-y-3">
               <div>
                 <label class="block text-[10px] font-bold text-gray-500 mb-1" data-i18n="market_label_symbol">Simbol / ID</label>
-                <input type="text" id="market-add-symbol" placeholder="Contoh: AAPL, IDX:BBCA" class="w-full px-3 py-2.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-mono dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none">
-                <p id="market-add-symbol-hint" class="text-[9px] text-gray-400 mt-1">Format ticker <strong>Google Finance</strong>.</p>
+                <input type="text" id="market-add-symbol" placeholder="Contoh: AAPL, BBCA.JK" class="w-full px-3 py-2.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-sm font-mono dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none">
+                <p id="market-add-symbol-hint" class="text-[9px] text-gray-400 mt-1">Format ticker <strong>Yahoo Finance</strong>.</p>
               </div>
               <div>
                 <label class="block text-[10px] font-bold text-gray-500 mb-1" data-i18n="market_label_label">Label (opsional)</label>
@@ -3899,6 +3899,8 @@
                 <select id="market-add-type" onchange="updateMarketSymbolHint()" class="w-full px-3 py-2.5 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-emerald-500 outline-none">
                   <option value="Saham">Saham</option>
                   <option value="Index">Index</option>
+                  <option value="Kripto">Kripto</option>
+                  <option value="Emas">Emas</option>
                   <option value="Lainnya">Lainnya</option>
                 </select>
               </div>
@@ -3922,7 +3924,7 @@
 
             <div class="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 rounded-xl p-3 mt-4">
               <p class="text-[9px] font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider mb-1" data-i18n="market_disclaimer_title">⚠️ Disclaimer</p>
-              <p class="text-[9px] text-amber-700/90 dark:text-amber-300/80 leading-relaxed" data-i18n="market_disclaimer_text">Data harga saham umumnya delay ±15-20 menit (bukan real-time) dan disediakan oleh Google Finance tanpa jaminan keakuratan. Jangan dijadikan satu-satunya dasar keputusan trading/investasi.</p>
+              <p class="text-[9px] text-amber-700/90 dark:text-amber-300/80 leading-relaxed" data-i18n="market_disclaimer_text">Data harga saham umumnya delay ±15-20 menit (bukan real-time) dan disediakan oleh Yahoo Finance dan CoinGecko tanpa jaminan keakuratan. Jangan dijadikan satu-satunya dasar keputusan trading/investasi.</p>
             </div>
           </div>
 
@@ -5101,41 +5103,6 @@
           </div>
 
           <!-- Migration Data -->
-          <div class="mt-8 pt-6 border-t border-gray-100 dark:border-gray-800">
-            <label class="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center gap-2">
-              <svg class="w-4 h-4 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
-              <span data-i18n="settings_migration_label">Migrasi Data Versi Lama</span>
-            </label>
-            <p class="text-xs text-gray-500 dark:text-gray-400 mb-4 leading-relaxed" data-i18n-html="settings_migration_desc_html">
-              Jika Anda melakukan <i>upgrade</i> ke versi terbaru aplikasi ini, Anda dapat memindahkan seluruh data transaksi dan pengaturan dari *Spreadsheet* lama Anda secara otomatis.
-            </p>
-            
-            <div class="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl p-4 mb-4">
-              <div class="flex gap-3">
-                <svg class="w-5 h-5 text-amber-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
-                <div class="text-xs text-amber-800 dark:text-amber-400/90 leading-relaxed" data-i18n-html="settings_migration_warning_html">
-                  <strong>Peringatan:</strong> Proses ini akan <b>menimpa (overwrite)</b> seluruh data di Spreadsheet saat ini. Pastikan Anda hanya melakukannya di *file template* versi baru yang masih kosong. Data di file lama Anda 100% aman dan tidak akan terhapus.
-                </div>
-              </div>
-            </div>
-
-            <div class="space-y-3">
-              <input type="text" id="setting-migration-url" class="w-full px-4 py-2 bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-all dark:text-white text-sm" placeholder="Paste URL Spreadsheet versi lama di sini..." data-i18n-placeholder="settings_migration_url_placeholder">
-              <button onclick="startDataMigration()" id="btn-start-migration" class="w-full bg-gray-800 dark:bg-gray-700 hover:bg-gray-900 dark:hover:bg-gray-600 text-white px-5 py-2.5 rounded-xl font-bold transition-colors shadow-sm flex items-center justify-center gap-2" data-i18n="settings_migration_btn">
-                Mulai Migrasi Data
-              </button>
-            </div>
-            
-            <!-- Migration Status -->
-            <div id="migration-status-container" class="hidden mt-4 bg-gray-50 dark:bg-gray-800/50 rounded-xl p-4 border border-gray-100 dark:border-gray-700">
-              <div class="flex items-center gap-3 mb-2">
-                <div class="animate-spin rounded-full h-4 w-4 border-2 border-emerald-500 border-t-transparent" id="migration-spinner"></div>
-                <p class="text-sm font-bold text-gray-700 dark:text-gray-300" id="migration-status-title">Memproses Migrasi...</p>
-              </div>
-              <p class="text-xs text-gray-500 dark:text-gray-400 ml-7" id="migration-status-text" data-i18n="settings_migration_connecting">Menghubungkan ke Spreadsheet lama...</p>
-            </div>
-          </div>
-
           <div class="pt-4 border-t border-gray-100 dark:border-gray-800">
             <label class="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center gap-2">
               <svg class="w-4 h-4 text-emerald-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21a4 4 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4 4 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-4M9 7h2m-2 4h2"/></svg>
@@ -7028,7 +6995,7 @@
       calc_free_lifestyle_formula: 'Penghasilan Bulanan × 20%',
       calc_free_chart_title: 'Rincian Alokasi Penghasilan Bulanan',
       market_add_title: 'Tambah ke Watchlist',
-      market_add_subtitle: 'Data harga diambil langsung dari Google Finance.',
+      market_add_subtitle: 'Harga kripto dan emas dari CoinGecko, saham dan index dari Yahoo Finance.',
       market_label_symbol: 'Simbol / ID',
       market_label_label: 'Label (opsional)',
       market_label_label_placeholder: 'Contoh: Saham Apple',
@@ -7036,7 +7003,7 @@
       market_btn_add: '+ Tambah & Cek Harga',
       market_format_title: 'Format Simbol',
       market_disclaimer_title: '⚠️ Disclaimer',
-      market_disclaimer_text: 'Data harga saham umumnya delay ±15-20 menit (bukan real-time) dan disediakan oleh Google Finance tanpa jaminan keakuratan. Jangan dijadikan satu-satunya dasar keputusan trading/investasi.',
+      market_disclaimer_text: 'Data harga saham umumnya delay ±15-20 menit (bukan real-time) dan disediakan oleh Yahoo Finance dan CoinGecko tanpa jaminan keakuratan. Jangan dijadikan satu-satunya dasar keputusan trading/investasi.',
       market_watchlist_title: 'Watchlist Kamu',
       market_watchlist_subtitle: 'Simbol baru butuh beberapa detik untuk memuat harga pertama kali.',
       market_refresh_btn: 'Refresh',
@@ -7894,12 +7861,12 @@
       theme_rose: 'Rose',
       theme_violet: 'Violet',
       theme_slate: 'Slate',
-      market_hint_stock_html: 'Format ticker <strong>Google Finance</strong>. Saham AS langsung (AAPL), saham IDX pakai awalan (IDX:BBCA).',
-      market_placeholder_stock: 'Contoh: AAPL, IDX:BBCA',
-      market_hint_index_html: 'Format ticker <strong>Google Finance</strong> untuk index, misal IHSG atau S&amp;P 500.',
-      market_placeholder_index: 'Contoh: IDX:COMPOSITE, INDEXSP:.INX',
-      market_hint_default_html: 'Format ticker <strong>Google Finance</strong>.',
-      market_placeholder_default: 'Simbol Google Finance',
+      market_hint_stock_html: 'Format ticker <strong>Yahoo Finance</strong>. Saham AS langsung (AAPL), saham IDX pakai akhiran .JK (BBCA.JK).',
+      market_placeholder_stock: 'Contoh: AAPL, BBCA.JK',
+      market_hint_index_html: 'Format ticker <strong>Yahoo Finance</strong> untuk index, misal IHSG (^JKSE) atau S&amp;P 500 (^GSPC).',
+      market_placeholder_index: 'Contoh: ^JKSE, ^GSPC',
+      market_hint_default_html: 'Format ticker <strong>Yahoo Finance</strong>.',
+      market_placeholder_default: 'Simbol Yahoo Finance',
       market_load_failed: 'Gagal memuat harga pasar: {error}',
       market_refreshing: 'Menyegarkan...',
       market_refresh_failed: 'Gagal refresh: {error}',
@@ -8433,7 +8400,7 @@
       calc_free_lifestyle_formula: 'Monthly Income × 20%',
       calc_free_chart_title: 'Monthly Income Allocation Breakdown',
       market_add_title: 'Add to Watchlist',
-      market_add_subtitle: 'Price data is fetched directly from Google Finance.',
+      market_add_subtitle: 'Crypto and gold prices come from CoinGecko; stocks and indexes from Yahoo Finance.',
       market_label_symbol: 'Symbol / ID',
       market_label_label: 'Label (optional)',
       market_label_label_placeholder: 'e.g. Apple Stock',
@@ -8441,7 +8408,7 @@
       market_btn_add: '+ Add & Check Price',
       market_format_title: 'Symbol Format',
       market_disclaimer_title: '⚠️ Disclaimer',
-      market_disclaimer_text: 'Stock price data is generally delayed ±15-20 minutes (not real-time) and provided by Google Finance without accuracy guarantees. Do not use it as the sole basis for trading/investment decisions.',
+      market_disclaimer_text: 'Stock price data is generally delayed ±15-20 minutes (not real-time) and provided by Yahoo Finance and CoinGecko without accuracy guarantees. Do not use it as the sole basis for trading/investment decisions.',
       market_watchlist_title: 'Your Watchlist',
       market_watchlist_subtitle: 'New symbols take a few seconds to load the price for the first time.',
       market_refresh_btn: 'Refresh',
@@ -9299,12 +9266,12 @@
       theme_rose: 'Rose',
       theme_violet: 'Violet',
       theme_slate: 'Slate',
-      market_hint_stock_html: 'Format is <strong>Google Finance</strong> ticker. US stocks direct (AAPL), IDX stocks use a prefix (IDX:BBCA).',
-      market_placeholder_stock: 'e.g. AAPL, IDX:BBCA',
-      market_hint_index_html: 'Format is <strong>Google Finance</strong> ticker for indices, e.g. IHSG or S&amp;P 500.',
-      market_placeholder_index: 'e.g. IDX:COMPOSITE, INDEXSP:.INX',
-      market_hint_default_html: 'Format is <strong>Google Finance</strong> ticker.',
-      market_placeholder_default: 'Google Finance symbol',
+      market_hint_stock_html: 'Format is <strong>Yahoo Finance</strong> ticker. US stocks direct (AAPL), IDX stocks use the .JK suffix (BBCA.JK).',
+      market_placeholder_stock: 'e.g. AAPL, BBCA.JK',
+      market_hint_index_html: 'Format is <strong>Yahoo Finance</strong> ticker for indices, e.g. IHSG (^JKSE) or S&amp;P 500 (^GSPC).',
+      market_placeholder_index: 'e.g. ^JKSE, ^GSPC',
+      market_hint_default_html: 'Format is <strong>Yahoo Finance</strong> ticker.',
+      market_placeholder_default: 'Yahoo Finance symbol',
       market_load_failed: 'Failed to load market prices: {error}',
       market_refreshing: 'Refreshing...',
       market_refresh_failed: 'Failed to refresh: {error}',
@@ -14954,7 +14921,7 @@
     }).getDashboardData();
   }
 
-  // --- 6. Harga Pasar: BTC/Kripto via CoinGecko, Saham & Index via Google Finance ---
+  // --- 6. Harga Pasar: BTC/Kripto via CoinGecko, Saham & Index via Yahoo Finance ---
   function updateMarketSymbolHint() {
     const type = document.getElementById('market-add-type').value;
     const input = document.getElementById('market-add-symbol');
@@ -14965,6 +14932,15 @@
     } else if (type === 'Index') {
       input.placeholder = t('market_placeholder_index');
       hint.innerHTML = t('market_hint_index_html');
+    } else if (type === 'Kripto') {
+      const en = currentAppLanguage === 'en';
+      input.placeholder = en ? 'e.g. BTC, ETH, SOL' : 'Contoh: BTC, ETH, SOL';
+      hint.innerHTML = en ? 'Common code (BTC, ETH) or a <strong>CoinGecko</strong> ID. Price in Rupiah.' : 'Kode umum (BTC, ETH) atau ID <strong>CoinGecko</strong>. Harga dalam Rupiah.';
+    } else if (type === 'Emas') {
+      const en = currentAppLanguage === 'en';
+      input.placeholder = 'XAU';
+      if (!input.value.trim()) input.value = 'XAU';
+      hint.innerHTML = en ? 'Type <strong>XAU</strong>: world spot gold price per gram in Rupiah (not the Antam/Pegadaian price).' : 'Ketik <strong>XAU</strong>: harga emas dunia (spot) per gram dalam Rupiah. Bukan harga Antam/Pegadaian.';
     } else {
       input.placeholder = t('market_placeholder_default');
       hint.innerHTML = t('market_hint_default_html');
@@ -14979,6 +14955,10 @@
       grid.innerHTML = `<div class="col-span-full text-center py-16 text-rose-400 text-sm">${tf('market_load_failed', { error: err.message || err })}</div>`;
     }).withSuccessHandler(data => {
       renderMarketWatchlist(data);
+      // Harga belum ada / sudah basi: ambil yang terbaru otomatis di latar belakang.
+      if ((data || []).some(i => i.status === 'pending' || i.stale)) {
+        google.script.run.withFailureHandler(() => {}).withSuccessHandler(fresh => { renderMarketWatchlist(fresh); }).refreshMarketPrices();
+      }
     }).getMarketWatchlist();
   }
 
@@ -15003,7 +14983,7 @@
       return;
     }
 
-    const typeIcons = { 'Saham': '📈', 'Index': '📊', 'Lainnya': '💹' };
+    const typeIcons = { 'Saham': '📈', 'Index': '📊', 'Kripto': '🪙', 'Emas': '🥇', 'Lainnya': '💹' };
     const deleteTooltip = t('market_delete_tooltip');
     const priceLoadingText = t('market_price_loading');
     const todaySuffix = t('market_today_suffix');
@@ -19404,65 +19384,7 @@
     reader.readAsText(file);
   }
 
-  function startDataMigration() {
-    const urlInput = document.getElementById('setting-migration-url').value.trim();
-    if (!urlInput) {
-      showCustomModal(t('modal_error_title'), t('settings_migration_url_required'));
-      return;
-    }
-    if (!confirm(t('settings_migration_confirm'))) {
-      return;
-    }
 
-    const btn = document.getElementById('btn-start-migration');
-    const container = document.getElementById('migration-status-container');
-    const statusText = document.getElementById('migration-status-text');
-    const spinner = document.getElementById('migration-spinner');
-    
-    btn.disabled = true;
-    btn.classList.add('opacity-50', 'cursor-not-allowed');
-    container.classList.remove('hidden');
-    
-    statusText.innerText = t('settings_migration_connecting_long');
-    
-    google.script.run.withSuccessHandler(res => {
-      btn.disabled = false;
-      btn.classList.remove('opacity-50', 'cursor-not-allowed');
-      
-      if (res.success) {
-        spinner.classList.add('hidden');
-        document.getElementById('migration-status-title').innerText = t('settings_migration_success_title');
-        document.getElementById('migration-status-title').classList.add('text-emerald-600');
-        
-        let details = [];
-        for (let key in res.counts) {
-          details.push(tf('settings_migration_rows_suffix', { count: res.counts[key], key: key }));
-        }
-        statusText.innerText = tf('settings_migration_success_detail', { details: details.join(', ') });
-        
-        setTimeout(() => {
-          showToast(t('settings_migration_success_toast'));
-          loadInitialData(); // Reload everything
-          document.getElementById('setting-migration-url').value = '';
-          setTimeout(() => {
-            container.classList.add('hidden');
-            spinner.classList.remove('hidden');
-            document.getElementById('migration-status-title').innerText = t('settings_migration_processing');
-            document.getElementById('migration-status-title').classList.remove('text-emerald-600');
-          }, 3000);
-        }, 1500);
-        
-      } else {
-        container.classList.add('hidden');
-        showCustomModal(t('settings_migration_fail_title'), res.error);
-      }
-    }).withFailureHandler(err => {
-      btn.disabled = false;
-      btn.classList.remove('opacity-50', 'cursor-not-allowed');
-      container.classList.add('hidden');
-      showCustomModal(t('settings_migration_system_error_title'), tf('settings_migration_system_error_msg', { error: err.message }));
-    }).migrateDataFromOldVersion(urlInput);
-  }
 
 </script>
 <script>if("serviceWorker" in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("sw.js").catch(function(e){try{console.warn("Service worker gagal:",e)}catch(x){}})})}</script>
