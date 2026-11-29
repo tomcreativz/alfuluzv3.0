@@ -82,15 +82,26 @@
   window.addEventListener('beforeunload', function (e) { if (S.pending()) { e.preventDefault(); e.returnValue = ''; } });
 
   /* ---------- muat data ---------- */
-  async function listAll(coll) {
-    var Q = window.Appwrite.Query, out = [], last = null;
-    for (;;) {
-      var q = [Q.limit(100)]; if (last) q.push(Q.cursorAfter(last));
-      var r = await S.databases.listDocuments(cfg.databaseId, coll, q);
-      out.push.apply(out, r.documents);
-      if (r.documents.length < 100) break;
-      last = r.documents[r.documents.length - 1].$id;
+  // Satu halaman data; bila kena batas permintaan (429) ditunggu sebentar lalu diulang.
+  async function listPage(coll, queries) {
+    for (var attempt = 0; ; attempt++) {
+      try { return await S.databases.listDocuments(cfg.databaseId, coll, queries); }
+      catch (e) {
+        if (e && e.code === 429 && attempt < 3) { await new Promise(function (r) { setTimeout(r, 800 * (attempt + 1)); }); continue; }
+        throw e;
+      }
     }
+  }
+  // Halaman pertama dulu (memberi tahu total), sisanya diambil bersamaan -- bukan satu per satu.
+  async function listAll(coll) {
+    var Q = window.Appwrite.Query, PAGE = 100;
+    var first = await listPage(coll, [Q.limit(PAGE)]);
+    var out = first.documents.slice();
+    var total = typeof first.total === 'number' ? first.total : out.length;
+    if (first.documents.length < PAGE || total <= PAGE) return out;
+    var jobs = [];
+    for (var off = PAGE; off < total; off += PAGE) jobs.push(listPage(coll, [Q.limit(PAGE), Q.offset(off)]));
+    (await Promise.all(jobs)).forEach(function (r) { out.push.apply(out, r.documents); });
     return out;
   }
   S.reload = async function () {
@@ -221,14 +232,19 @@
 
   /* ---------- alur mulai ---------- */
   async function afterLogin(resolve) {
-    showOverlay('<div style="text-align:center;font-weight:600">Memuat data…</div>');
-    var ms = await loadMembers();
+    // Layar muat (splash) milik halaman sudah tampil: jangan menimpanya dengan kartu putih (itu yang membuat layar berkedip).
+    if (document.getElementById('alf-splash')) hideOverlay(); else showOverlay('<div style="text-align:center;font-weight:600">Memuat data…</div>');
+    var pre = S.pre; S.pre = null;
+    var pMembers = pre ? pre.members : loadMembers();
+    var pReload = pre ? pre.reload : S.reload();   // data dimuat bersamaan dengan pengecekan anggota
+    pReload.catch(function () {});
+    var ms = await pMembers;
     var me = ms.filter(function (x) { return x.userId === S.user.$id; })[0];
     if (!me) throw new Error('Akun ini belum menjadi anggota rumah tangga. Minta Pengelola menambahkan Anda ke Team.');
     S.isManager = isMgr(me); S.canWrite = S.isManager;
     var last = null; try { last = localStorage.getItem('alf_last_uid'); localStorage.setItem('alf_last_uid', S.user.$id); } catch (e) {}
     if (last && last !== S.user.$id) { clearStale(); location.reload(); return new Promise(function () {}); }
-    await S.reload();
+    await pReload;
     hideOverlay(); injectChrome(); resolve();
     document.addEventListener('visibilitychange', function () {
       if (document.hidden || S.pending() || Date.now() - S.loadedAt < 60000) return;
@@ -240,19 +256,34 @@
       S.reload().then(function () { window.AlfBackend && window.AlfBackend.reset(); window.alfInvalidate && window.alfInvalidate(); window.loadDashboardData && window.loadDashboardData(); });
     }, true);
   }
+  var domReady = new Promise(function (r) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', r); else r(); });
+  /* Persiapan awal: berjalan begitu berkas ini dimuat, paralel dengan pemuatan halaman -- tidak menunggu halaman selesai.
+     Urutan lama (satu per satu): halaman -> SDK -> sesi -> anggota -> data. Sekarang SDK, sesi, anggota, dan data berjalan lebih awal dan bersamaan. */
+  function earlyBoot() {
+    if (!configured()) return null;
+    try { var l = document.createElement('link'); l.rel = 'preconnect'; l.href = new URL(cfg.endpoint).origin; l.crossOrigin = ''; document.head.appendChild(l); } catch (e) {}
+    return (async function () {
+      await ensureSdk();
+      var A = window.Appwrite, client = new A.Client().setEndpoint(cfg.endpoint).setProject(cfg.projectId);
+      S.account = new A.Account(client); S.databases = new A.Databases(client); S.teams = new A.Teams(client);
+      try { S.user = await S.account.get(); } catch (e) { S.user = null; }
+      if (S.user) {
+        S.pre = { members: loadMembers(), reload: S.reload() };
+        S.pre.members.catch(function () {}); S.pre.reload.catch(function () {});
+      }
+    })();
+  }
+  var bootP = earlyBoot(); if (bootP) bootP.catch(function () {});
   S.start = function () {
     return new Promise(function (resolve) {
       (async function () {
-        if (document.readyState === 'loading') await new Promise(function (r) { document.addEventListener('DOMContentLoaded', r); });
+        await domReady;
         if (!configured()) {
           showOverlay('<div style="font-size:18px;font-weight:700">Konfigurasi belum diisi</div><p style="font-size:13px;color:#4b5563;line-height:1.5">Buka berkas <code>config.js</code> di repositori ini lalu isi <b>endpoint</b>, <b>projectId</b>, dan <b>teamId</b> dari proyek Appwrite Anda (lihat SETUP_APPWRITE.md).</p>');
           return;
         }
         try {
-          await ensureSdk();
-          var A = window.Appwrite, client = new A.Client().setEndpoint(cfg.endpoint).setProject(cfg.projectId);
-          S.account = new A.Account(client); S.databases = new A.Databases(client); S.teams = new A.Teams(client);
-          try { S.user = await S.account.get(); } catch (e) { S.user = null; }
+          await bootP;   // SDK, klien Appwrite, sesi, dan pemuatan data sudah dimulai lebih awal (lihat earlyBoot)
           var finish = function () { return afterLogin(resolve).catch(function (e) { fail(e); }); };
           function fail(e) {
             var c = e && e.coll ? ' (koleksi "' + e.coll + '" belum dibuat)' : '';

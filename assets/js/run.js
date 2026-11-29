@@ -11,6 +11,8 @@
   var VIEWER_SKIP = { processAutoPayBills: { success: true, processed: 0, names: [] }, recordDailySnapshots: { success: true } };
 
   window.AlfReady = window.AlfStore.start();
+  var busy = 0;
+  window.alfBusy = function () { return busy; };   // dipakai layar muat: tunggu sampai semua panggilan data selesai
 
   function call(name, args) {
     return window.AlfReady.then(function () {
@@ -34,9 +36,11 @@
         if (typeof name !== 'string') return undefined;
         return function () {
           var args = Array.prototype.slice.call(arguments);
+          busy++;
           // setTimeout: beri napas ke UI antar panggilan (eksekusi backend sinkron).
           setTimeout(function () {
-            call(name, args).then(function (v) { if (ok) ok(v, uo); }, function (e) {
+            call(name, args).then(function (v) { busy--; if (ok) ok(v, uo); }, function (e) {
+              busy--;
               var err = e instanceof Error ? e : new Error(String(e));
               try { (fail || defaultFail)(err, uo); } catch (x) { console.error(x); }
             });
