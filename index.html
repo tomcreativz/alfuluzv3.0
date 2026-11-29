@@ -2556,6 +2556,7 @@
   #alf-tip hr { border: 0; border-top: 1px solid rgba(255, 255, 255, .14); margin: .35rem 0; }
   .dark #alf-tip { background: #374151; box-shadow: 0 12px 32px rgba(0, 0, 0, .5), 0 0 0 1px rgba(255, 255, 255, .08); }
 </style>
+<style>.cal-day-click{cursor:pointer;transition:background-color .15s}.cal-day-click:hover{background:rgba(16,185,129,.10)}.cal-day-click:focus-visible{outline:2px solid #10b981;outline-offset:-2px}</style>
 </head>
 <body class="bg-gray-50 text-gray-800 dark:bg-[#111827] dark:text-gray-200 font-sans antialiased flex h-screen overflow-hidden transition-colors duration-300">
 <div id="alf-splash" role="status" aria-live="polite"><div class="as-logo">Alfuluz Pro</div><div class="as-spin"></div><div class="as-msg" id="alf-splash-msg"></div><div class="as-panel"><div style="font-weight:600;font-size:15px"></div><div class="as-msg" style="max-width:none"></div><button type="button" class="as-btn" data-a="reload"></button><button type="button" class="as-btn alt" data-a="reset"></button><button type="button" class="as-btn alt" data-a="wait"></button></div></div>
@@ -15780,6 +15781,20 @@
     }).getCalendarEvents(currentAppLanguage);
   }
 
+  // Klik tanggal di Kalender Keuangan: pindah ke Riwayat Transaksi dan tampilkan hanya transaksi pada tanggal itu.
+  function openCalendarDay(iso) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso || ''))) return;
+    switchTab('history');   // memuat ulang data riwayat; filter di bawah dipakai saat data datang
+    const setVal = (id, v) => { const e = document.getElementById(id); if (e) e.value = v; };
+    setVal('hf-period', 'custom'); setVal('hf-from', iso); setVal('hf-to', iso);
+    setVal('hf-min', ''); setVal('hf-max', ''); setVal('hf-category', ''); setVal('hf-account', '');
+    try { toggleHistorySearch(false, true); } catch (e) {}
+    historyActiveFilter = 'all';
+    try { toggleHistoryFilterPanel(true); } catch (e) {}   // tampilkan panel filter agar tanggal terpilih terlihat
+    if (historyLoaded_) filterHistory('all');              // data lama langsung disaring; data baru menyusul otomatis
+    try { window.scrollTo(0, 0); const m = document.querySelector('main'); if (m) m.scrollTop = 0; } catch (e) {}
+  }
+
   function changeCalendarMonth(delta) {
     calendarViewDate.setMonth(calendarViewDate.getMonth() + delta);
     renderCalendar();
@@ -15831,7 +15846,7 @@
       const hiddenEvents = dayEvents.slice(3);
 
       const dotsHtml = shownEvents.map(ev => `
-        <div class="relative tip-host cursor-help" tabindex="0">
+        <div class="relative tip-host cursor-help" tabindex="0" onclick="if(window.matchMedia&&matchMedia('(hover: none)').matches)event.stopPropagation()">
           <span class="w-1.5 h-1.5 rounded-full block ${CALENDAR_TYPE_COLORS[ev.type] || 'bg-gray-400'}"></span>
           <div class="tip-src">
             ${ev.icon || ''} <strong>${calendarEscapeHtml_(ev.title)}</strong><br>${typeLabels[ev.type] || ev.type} — ${currencyFormatter.format(ev.amount)}<br><span class="opacity-70">${calendarEscapeHtml_(ev.status)}</span>
@@ -15839,7 +15854,7 @@
         </div>
       `).join('');
       const extraHtml = hiddenEvents.length > 0 ? `
-        <div class="relative tip-host cursor-help" tabindex="0">
+        <div class="relative tip-host cursor-help" tabindex="0" onclick="if(window.matchMedia&&matchMedia('(hover: none)').matches)event.stopPropagation()">
           <span class="text-[7px] text-gray-400 leading-none">+${hiddenEvents.length}</span>
           <div class="tip-src">
             ${hiddenEvents.map(ev => `${ev.icon || ''} <strong>${calendarEscapeHtml_(ev.title)}</strong> — ${currencyFormatter.format(ev.amount)}`).join('<hr class="border-white/10 my-1">')}
@@ -15867,8 +15882,12 @@
         }
       }
 
+      // Klik tanggal -> buka Riwayat Transaksi yang sudah difilter ke tanggal itu.
+      const dayIso = year + '-' + String(month + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+      const dayLabel = new Date(year, month, day).toLocaleDateString(dateLocale, { day: 'numeric', month: 'long', year: 'numeric' });
+      const dayHint = (currentAppLanguage === 'en' ? 'View transactions on ' : 'Lihat transaksi tanggal ') + dayLabel;
       gridHtml += `
-        <div class="h-14 sm:h-16 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] border border-gray-50 dark:border-gray-800/60 ${isToday ? 'bg-emerald-100 dark:bg-emerald-900/30 font-bold text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800' : 'text-gray-600 dark:text-gray-300'}">
+        <div role="button" tabindex="0" title="${dayHint}" aria-label="${dayHint}" onclick="openCalendarDay('${dayIso}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openCalendarDay('${dayIso}')}" class="cal-day-click h-14 sm:h-16 rounded-lg flex flex-col items-center justify-center gap-0.5 text-[10px] border border-gray-50 dark:border-gray-800/60 ${isToday ? 'bg-emerald-100 dark:bg-emerald-900/30 font-bold text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800' : 'text-gray-600 dark:text-gray-300'}">
           <span>${day}</span>
           <div class="flex gap-0.5 items-center">${dotsHtml}${extraHtml}</div>
           ${amountsHtml}
