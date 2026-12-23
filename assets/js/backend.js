@@ -2,7 +2,7 @@
 'use strict';
 /* ===========================================================================
  * Peniru API Google Apps Script untuk Alfuluz Pro (berjalan di browser).
- * Setiap "sheet" = satu koleksi Appwrite yang disalin ke memori oleh AlfStore.
+ * Setiap "sheet" = satu koleksi (baris app_rows di Supabase) yang disalin ke memori oleh AlfStore.
  * Kode backend asli tidak diubah; hanya lapisan ini yang menggantikan Google.
  * ========================================================================= */
 const SHEET_COLL_ = {
@@ -99,7 +99,7 @@ const SS_ = {
   getSheets() { return Object.keys(SHEET_COLL_).map(sheetFor_); },
   getSheetByName(n) { return (SHEET_COLL_[n] || SHEETS_[n]) ? sheetFor_(n) : null; },
   insertSheet(n) { return sheetFor_(n); },
-  getId() { return 'appwrite'; },
+  getId() { return 'supabase'; },
   getSpreadsheetLocale() { return 'id_ID'; },
   setRecalculationInterval() {}, getRecalculationInterval() { return 'ON_CHANGE_AND_MINUTE'; }
 };

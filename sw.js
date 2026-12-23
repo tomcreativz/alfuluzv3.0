@@ -2,8 +2,8 @@
    - Berkas aplikasi (index.html, skrip, ikon): langsung dari simpanan di perangkat, lalu diperiksa versi baru di latar.
      Bila ada versi baru, semua berkas diperbarui sekaligus dan muncul tombol "Versi baru tersedia" (tidak ada campuran versi).
    - config.js: selalu coba internet dulu (berkas kecil; supaya perubahan konfigurasi langsung terpakai).
-   - Library pihak ketiga (Appwrite SDK, Chart.js, font): simpanan dulu, diperbarui di latar.
-   - Data keuangan (permintaan ke Appwrite dan layanan harga) TIDAK PERNAH disimpan di sini. */
+   - Library pihak ketiga (Supabase SDK, Chart.js, font): simpanan dulu, diperbarui di latar.
+   - Data keuangan (permintaan ke Supabase dan layanan harga) TIDAK PERNAH disimpan di sini. */
 var CACHE = 'alfuluz-shell-v2';
 var CORE = ['index.html', 'config.js', 'assets/js/store.js', 'assets/js/backend.js', 'assets/js/run.js'];
 var EXTRA = ['./', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
@@ -85,5 +85,5 @@ self.addEventListener('fetch', function (e) {
   } else if (CDN_HOSTS.indexOf(url.hostname) !== -1) {
     e.respondWith(staleWhileRevalidate(req));
   }
-  /* selain itu (mis. server Appwrite, layanan harga): biarkan browser menangani, tidak disimpan */
+  /* selain itu (mis. server Supabase, layanan harga): biarkan browser menangani, tidak disimpan */
 });
