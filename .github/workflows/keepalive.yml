@@ -1,0 +1,24 @@
+name: Keep-alive Supabase
+# Supabase Free menjeda project yang sepi aktivitas database selama 7 hari.
+# Workflow ini memanggil fungsi ping() (lihat supabase/schema.sql) setiap 3 hari.
+# Butuh dua Repository secrets: SUPABASE_URL dan SUPABASE_KEY (kunci publishable/anon, bukan service_role).
+on:
+  schedule:
+    - cron: '23 3 */3 * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Panggil ping()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
+            echo "::error::Isi secrets SUPABASE_URL dan SUPABASE_KEY dulu (Settings > Secrets and variables > Actions)."; exit 1
+          fi
+          curl -fsS --retry 3 --retry-delay 5 -X POST "$SUPABASE_URL/rest/v1/rpc/ping" \
+            -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" -d '{}'
+          echo
