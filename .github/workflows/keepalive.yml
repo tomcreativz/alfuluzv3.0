@@ -2,15 +2,19 @@ name: Keep-alive Supabase
 # Supabase Free menjeda project yang sepi aktivitas database selama 7 hari.
 # Workflow ini memanggil fungsi ping() (lihat supabase/schema.sql) setiap 3 hari.
 # Butuh dua Repository secrets: SUPABASE_URL dan SUPABASE_KEY (kunci publishable/anon, bukan service_role).
+# Tanggal 1 tiap bulan workflow juga membuat satu commit kecil (berkas .github/keepalive-last-run.txt)
+# agar GitHub tidak mematikan workflow terjadwal karena repo dianggap tidak aktif 60 hari.
 on:
   schedule:
     - cron: '23 3 */3 * *'
   workflow_dispatch:
-permissions: {}
+permissions:
+  contents: write
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: Panggil ping()
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -22,3 +26,15 @@ jobs:
           curl -fsS --retry 3 --retry-delay 5 -X POST "$SUPABASE_URL/rest/v1/rpc/ping" \
             -H "apikey: $SUPABASE_KEY" -H "Content-Type: application/json" -d '{}'
           echo
+      - name: Jaga repo tetap aktif (tanggal 1 tiap bulan)
+        if: github.event_name == 'schedule'
+        run: |
+          if [ "$(date -u +%d)" != "01" ]; then echo "Bukan tanggal 1, lewati."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$GITHUB_REF_NAME" --depth=1 || true
+          git checkout -B "$GITHUB_REF_NAME" "origin/$GITHUB_REF_NAME" 2>/dev/null || true
+          date -u +"Terakhir dijalankan: %Y-%m-%d %H:%M UTC" > .github/keepalive-last-run.txt
+          git add .github/keepalive-last-run.txt
+          git commit -m "chore: keep-alive bulanan [skip ci]"
+          git push origin "HEAD:$GITHUB_REF_NAME"
