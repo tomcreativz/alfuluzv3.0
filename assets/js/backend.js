@@ -4188,6 +4188,10 @@ function mktNormalize_(symbol, type) {
   return { kind: 'yahoo', key: y, cacheKey: 'y:' + y };
 }
 
+/** Versi Google Sheets memasang rumus GOOGLEFINANCE di kolom harga. Di versi web harga
+ *  diambil lewat internet (marketProxy), jadi tidak ada rumus yang perlu dipasang. */
+function setGfFormulasForRow_(ws, row, symbol) { /* sengaja kosong */ }
+
 function ensureMarketWatchlistSheet_() {
   const ss = ss_();
   return ss.getSheetByName('Watchlist Pasar') || ss.insertSheet('Watchlist Pasar');
